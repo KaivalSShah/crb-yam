@@ -1,0 +1,30 @@
+{
+  "name": "right_wrist",
+  "pos": [
+    -0.0009169408809055876,
+    -0.06722667597665577,
+    0.07827589398145535
+  ],
+  "quat": [
+    0.3123968213200526,
+    0.9499506456374257,
+    0.0013935031002348037,
+    -0.00023458745664469663
+  ],
+  "fx": 284.7746617990202,
+  "fy": 380.44657231444916,
+  "cx": 333.5249988878448,
+  "cy": 271.17892826369587,
+  "width": 640,
+  "height": 480,
+  "k1": -0.03010670585166498,
+  "k2": -0.0009330688200020593,
+  "parent_body": "gripper",
+  "notes": {
+    "method": "feature-track bundle adjustment (orientation, lens) alternated with finger-silhouette alignment (position)",
+    "frames": 260,
+    "tracks": 3888,
+    "room_median_reprojection_px": 2.056,
+    "finger_outline_error_px": 4.253
+  }
+}

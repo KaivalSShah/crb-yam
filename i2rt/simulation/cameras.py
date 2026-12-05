@@ -23,8 +23,6 @@ import cv2
 import mujoco
 import numpy as np
 
-from i2rt.simulation.table import TablePlane
-
 # MuJoCo camera axes (x right, y up, z backward) -> OpenCV camera axes (x right, y down, z forward).
 _MJ_TO_CV = np.diag([1.0, -1.0, -1.0])
 
@@ -52,6 +50,41 @@ class PinholeCamera:
     @classmethod
     def load(cls, path: Path) -> PinholeCamera:
         return cls(**json.loads(path.read_text()))
+
+    @classmethod
+    def from_opencv(
+        cls,
+        name: str,
+        rvec: np.ndarray,
+        tvec: np.ndarray,
+        intrinsics: np.ndarray,
+        parent_body: str = "world",
+    ) -> PinholeCamera:
+        """From a camera-to-parent pose in OpenCV's camera axes (x right, y down, z forward).
+
+        ``rvec`` is the rotation vector of the camera frame in the parent frame, ``tvec`` the camera
+        centre in the parent frame, ``intrinsics`` = (fx, fy, cx, cy, k1, k2).
+        """
+        rotation = cv2.Rodrigues(np.asarray(rvec, dtype=float))[0] @ _MJ_TO_CV
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, rotation.flatten())
+        fx, fy, cx, cy, k1, k2 = (float(v) for v in intrinsics)
+        return cls(
+            name,
+            [float(v) for v in tvec],
+            [float(v) for v in quat],
+            fx,
+            fy,
+            cx,
+            cy,
+            k1=k1,
+            k2=k2,
+            parent_body=parent_body,
+        )
+
+    def opencv_pose(self) -> tuple[np.ndarray, np.ndarray]:
+        """(rvec, tvec): this camera's pose in its parent frame, in OpenCV's camera axes (inverse of ``from_opencv``)."""
+        return cv2.Rodrigues(self.rotation @ _MJ_TO_CV)[0].ravel(), np.asarray(self.pos, dtype=float)
 
     # ---- geometry ----------------------------------------------------------------------------
     @property
@@ -117,11 +150,6 @@ class PinholeCamera:
         origin, d = self.pixel_ray(uv)
         s = (plane_z - origin[2]) / d[:, 2]
         return origin + s[:, None] * d
-
-    def pixel_to_table(self, uv: np.ndarray, table: TablePlane) -> np.ndarray:
-        """Where the rays through pixels ``uv`` meet the table (world-fixed cameras)."""
-        origin, d = self.pixel_ray(uv)
-        return table.intersect(origin, d)
 
     # ---- MuJoCo / image-space helpers ------------------------------------------------------------
     def apply_to_model(self, model: mujoco.MjModel, cam_id: int, canvas_scale: float = 1.0) -> None:

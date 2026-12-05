@@ -6,11 +6,12 @@ seconds, then tracks it with its normal PD gains. Press again to stop; the follo
 leader toward the follower's measured pose while following, so a lagging follower pushes back on
 your hand. Ctrl+C closes both arms (they go limp ~400 ms later -- support them).
 
-Pass ``--demo-root`` to record demonstrations while following. Each start-to-stop stretch, after
-the ease-in, is written straight away as its own ``episode_NNNN`` folder: the overhead and
-right-wrist camera frames, the follower's joints and the command sent to it (see
-``episode_recorder``). Nothing is converted while recording. The two cameras are shown side by
-side in a window the whole time (not under --sim-follower); ``--task`` labels the episodes.
+The overhead and right-wrist cameras are shown side by side the whole time during real teleop.
+``--demo-root`` is what saves demonstrations: each start-to-stop stretch, after the ease-in, is
+written straight away as its own ``episode_NNNN`` folder (the camera frames, the follower's joints
+and the command sent to it; see ``episode_recorder``). Nothing is converted while recording, and
+nothing is written when ``--demo-root`` is left off. ``--sim-follower`` cannot show the camera
+window, because the MuJoCo viewer owns the display thread. ``--task`` labels saved episodes.
 Afterwards, turn the folder into a LeRobot dataset and train on it::
 
     python -m i2rt.robot_learning.convert_to_lerobot --demo-root <demo root> --dataset-root <dataset>
@@ -83,10 +84,10 @@ class Args:
     task: str = "teleop"
     """What the demonstration is, stored with every episode."""
     overhead_index: int = 0
-    """Device index of the overhead camera, used only while recording."""
+    """Device index of the overhead camera."""
     overhead_orientation: Literal["ROTATE_0", "ROTATE_90", "ROTATE_180", "ROTATE_270"] = "ROTATE_0"
     right_wrist_index: int = 1
-    """Device index of the right wrist camera, used only while recording."""
+    """Device index of the right wrist camera."""
     right_wrist_orientation: Literal["ROTATE_0", "ROTATE_90", "ROTATE_180", "ROTATE_270"] = "ROTATE_180"
 
 
@@ -496,19 +497,17 @@ def main(args: Args) -> None:
     cameras: dict[Any, Any] = {}
     frames = None
     # The preview is an OpenCV window, which macOS only draws from the real main thread; under
-    # mjpython (--sim-follower) that thread belongs to the MuJoCo viewer.
-    show = bool(args.demo_root) and not args.sim_follower
+    # mjpython (--sim-follower) that thread belongs to the MuJoCo viewer. --sim is a no-hardware dry run.
+    show = not args.sim_follower and (bool(args.demo_root) or not args.sim)
     try:
         # Everything slow happens before either arm starts. Opening cameras takes seconds and hogs the
         # GIL; done after the arms were up (then with a lerobot/torch import too), it starved both
         # control loops past the motors' 400 ms timeout and every motor faulted with "loss
         # communication" (bench, 2026-11-23).
-        if args.demo_root:
-            if args.record_fps <= 0:
+        if args.demo_root or show:
+            if args.demo_root and args.record_fps <= 0:
                 raise SystemExit("--record-fps must be positive")
             from i2rt.robot_learning.cameras import Camera, CameraRole, LatestFrames, Orientation
-            from i2rt.robot_learning.episode_recorder import EpisodeRecorder
-            from i2rt.robot_learning.lerobot_recorder import joint_names
 
             for role, index, orientation in (
                 (CameraRole.OVERHEAD, args.overhead_index, args.overhead_orientation),
@@ -522,6 +521,10 @@ def main(args: Args) -> None:
             frames = LatestFrames(cameras)
             if args.sim_follower:
                 print("Camera preview is off with --sim-follower (the MuJoCo window owns the display).")
+        if args.demo_root:
+            from i2rt.robot_learning.episode_recorder import EpisodeRecorder
+            from i2rt.robot_learning.lerobot_recorder import joint_names
+
             recorder = EpisodeRecorder(
                 root=Path(args.demo_root),
                 fps=args.record_fps,

@@ -36,6 +36,12 @@ class Camera:
         self.role = role
         self.index = index
         self.orientation = orientation
+        # Before the capture session starts, so the lock is already in place when frames flow.
+        # Seizing the USB device after VideoCapture is open drops the stream.
+        if role is CameraRole.RIGHT_WRIST:
+            from i2rt.robot_learning.arducam import lock_for_learning
+
+            lock_for_learning()
         self._capture = cv2.VideoCapture(index)
 
     def is_open(self) -> bool:

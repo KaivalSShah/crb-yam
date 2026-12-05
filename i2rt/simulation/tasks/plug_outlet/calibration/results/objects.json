@@ -1,0 +1,53 @@
+{
+  "outlet": {
+    "centre": [
+      0.3475,
+      0.0356
+    ],
+    "size": [
+      0.058,
+      0.0823,
+      0.0859
+    ],
+    "face": {
+      "centre": [
+        0.3588,
+        0.0378
+      ],
+      "size": [
+        0.0355,
+        0.0311
+      ],
+      "yaw": 0.0267
+    },
+    "notes": "green face fitted to the overhead view and 25 wrist views, mean overlap 0.82",
+    "socket": {
+      "centre": [
+        0.3561,
+        0.0372
+      ],
+      "notes": "where the plug stood at the end of 88 episodes (spread [0.6, 0.7] mm)"
+    }
+  },
+  "box": {
+    "size": [
+      0.141,
+      0.082,
+      0.1538
+    ],
+    "notes": "median of 17 episodes; mean outline overlap 0.87"
+  },
+  "plug": {
+    "body": [
+      0.0322,
+      0.03,
+      0.0362
+    ],
+    "cap": 0.0075,
+    "port_pitch": 0.0083,
+    "held_opening": 0.328,
+    "notes": "cross-section by its USB ports in 63 episodes (spread [0.2, 0.3] mm); pink part 36.2 mm long and starting 7.5 mm above the outlet's face (the white cap), by its outline at the end of 88 episodes (spread [0.9, 1.0] mm). The ports put its end 41.5 mm above the outlet, the outline 43.7 mm. held_opening: what the gripper read while holding it, the median of 95 episodes",
+    "grip_notes": "the cameras make the plug 32.2 mm through its blades, where the fingers take it; with its contact shape 31.1 mm there the simulated gripper reads within 0.001 of the real one while holding it (replays of 16 episodes up to the lift)",
+    "grip": 0.0311
+  }
+}

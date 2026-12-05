@@ -1,16 +1,20 @@
 """Measure the table's sheen as the wrist camera sees it.
 
-The table top is glossy: on top of its flat grey it mirrors a blurred image of the ceiling lights,
-and that highlight slides across the table as the camera moves. A texture cannot do that -- it is
-the same from every angle -- so the wrist camera's photographed table (``bake_wrist.py``) only
-carries the *average* brightness of each spot.
+The table top is satin: on top of its flat charcoal it mirrors a blurred image of the ceiling, and
+that highlight slides across the table as the gripper moves. The same patch of table is twice as
+bright from one pose as from another, so neither a paint nor a photograph can stand in for it.
 
-What the highlight depends on is the direction a pixel's line of sight leaves in after bouncing off
-the table. So for every table pixel of every sampled wrist frame, that mirror direction is computed
-from the logged arm pose, and the difference between the real pixel and the photographed table is
-filed under it. Averaged over the dataset this is a small map -- mirror direction -> how much
-brighter or darker than average the table looks -- which is in effect a blurred picture of the
-ceiling, as reflected by this table. ``rendering.py`` adds it back to table pixels at render time.
+What the highlight depends on is where a pixel's line of sight ends up overhead after bouncing off
+the table. So for every table pixel of every sampled wrist frame that point is computed from the
+logged arm pose, and the difference between the real pixel and the simulated plain table is filed
+under it. Taken over the dataset (as medians, see ``build_map``) this is a small map -- in effect
+a blurred picture of the ceiling as this table reflects it -- which ``rendering.TableSheen`` adds
+back to table pixels.
+
+How far overhead the mirrored lamps and ceiling are decides how much the highlight shifts between
+the near and the far end of the table. That is not known, so a few heights are tried and the one
+that predicts held-out episodes best is kept. It is an effective height -- one number for lamps and
+ceiling alike -- and the fit is not sensitive to it.
 
     python -m i2rt.simulation.calibration.sheen
 """
@@ -24,100 +28,140 @@ import cv2
 import numpy as np
 import tyro
 
-from i2rt.simulation import episodes as episode_data
-from i2rt.simulation.calibration.appearance import pose_scene
-from i2rt.simulation.calibration.common import DEFAULT_DATASET, SIM_ROOT
-from i2rt.simulation.calibration.wrist_camera import real_masks
+from i2rt.simulation import room, scene
+from i2rt.simulation.calibration.common import box_hull, neutral
+from i2rt.simulation.dataset import DEFAULT_DATASET, load_episodes, not_simulated
 from i2rt.simulation.env import EnvConfig, YamStationEnv
+from i2rt.simulation.rendering import TableSheen, camera_rays, camera_to_world, ceiling_coordinates
 
-MAP_SIZE = 48  # bins per axis over the horizontal components of the mirror direction, each in [-1, 1]
+CAMERA = "right_wrist"
+MAP_SIZE = 64  # bins per axis over the horizontal components of the direction overhead, each in [-1, 1]
+INVERSE_HEIGHTS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)  # 1 / (height above the table of what it mirrors) [1/m]
+MIN_SAMPLES = 40  # per map bin
 
 
 @dataclass
 class Args:
-    dataset_root: Path = DEFAULT_DATASET
-    every: int = 8
-    out: Path = SIM_ROOT / "assets" / "wrist_table_sheen.npy"
+    dataset: Path = DEFAULT_DATASET
+    every: int = 10
+    """Use every n-th recorded frame."""
 
 
-def table_axes(table) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # noqa: ANN001
-    """(u, v, normal): two unit vectors spanning the table and its normal, the frame the map is indexed in."""
-    normal = table.normal
-    u = np.cross([0.0, 1.0, 0.0], normal)
-    u /= np.linalg.norm(u)
-    return u, np.cross(normal, u), normal
+def build_map(coordinates: np.ndarray, residual: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(map, seen): the median residual per bin, smoothed, with the bins nothing fell into filled from their neighbours.
+
+    The median, because not every sample is bare table: the plug's white cap, a shadow of the box
+    or a hand get past the masks now and then, and a mean would carry them into the map.
+    """
+    index = np.round(coordinates).astype(int)
+    index = index[:, 1] * MAP_SIZE + index[:, 0]
+    order = np.argsort(index, kind="stable")
+    edges = np.searchsorted(index[order], np.arange(MAP_SIZE * MAP_SIZE + 1))
+    counts = np.diff(edges).astype(np.float32).reshape(MAP_SIZE, MAP_SIZE)
+    seen = counts >= MIN_SAMPLES
+    medians = np.zeros((MAP_SIZE * MAP_SIZE, 3), np.float32)
+    for bin_ in np.flatnonzero(seen.reshape(-1)):
+        medians[bin_] = np.median(residual[order[edges[bin_] : edges[bin_ + 1]]], axis=0)
+    weight = np.where(seen, counts, 0.0).astype(np.float32)
+    total = medians.reshape(MAP_SIZE, MAP_SIZE, 3) * weight[..., None]
+    # A count-weighted blur: the highlight is a blur of the ceiling to begin with, and thin bins are noisy.
+    sheen = cv2.GaussianBlur(total, (0, 0), 0.8) / np.maximum(cv2.GaussianBlur(weight, (0, 0), 0.8), 1e-6)[..., None]
+    known = seen.astype(np.float32)
+    filled = sheen * known[..., None]
+    for sigma in (1.5, 4.0, 10.0, 25.0):  # carry the nearest observed values outward
+        near = cv2.GaussianBlur(known, (0, 0), sigma)
+        estimate = cv2.GaussianBlur(filled, (0, 0), sigma) / np.maximum(near, 1e-6)[..., None]
+        take = (known == 0) & (near > 0.02)
+        filled[take] = estimate[take]
+        known = np.where(take, 1.0, known)
+    return filled.astype(np.float32), seen
 
 
-def mirror_coordinates(rays: np.ndarray, table) -> np.ndarray:  # noqa: ANN001
-    """Map coordinates in [0, MAP_SIZE) of the directions ``rays`` (N, 3, unit) leave in after reflecting off the table."""
-    u, v, normal = table_axes(table)
-    reflected = rays - 2.0 * (rays @ normal)[:, None] * normal
-    return np.stack(
-        [(reflected @ u + 1.0) * 0.5 * (MAP_SIZE - 1), (reflected @ v + 1.0) * 0.5 * (MAP_SIZE - 1)], axis=1
-    )
+def look_up(sheen: np.ndarray, coordinates: np.ndarray) -> np.ndarray:
+    """The map's value at fractional (column, row) coordinates, (N, 3)."""
+    x, y = (np.clip(coordinates[:, i], 0.0, MAP_SIZE - 1.001) for i in (0, 1))
+    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+    fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+    upper = sheen[y0, x0] * (1 - fx) + sheen[y0, x0 + 1] * fx
+    lower = sheen[y0 + 1, x0] * (1 - fx) + sheen[y0 + 1, x0 + 1] * fx
+    return upper * (1 - fy) + lower * fy
 
 
 def main(args: Args) -> None:
-    episodes = episode_data.load(args.dataset_root)
-    setups = episode_data.all_setups(args.dataset_root)
-    env = YamStationEnv(EnvConfig(cameras=("right_wrist",)))
-    env.render("right_wrist")
-    renderer = env._renderers["right_wrist"]
-    renderer.sheen = None  # measure against the plain photographed table
+    paint = scene.load_json("appearance.json", default={}).get(CAMERA, {}).get("table_top")
+    if paint is None or paint["specular"] != 0.0:
+        raise SystemExit("run calibration/appearance.py first: it paints the wrist camera's table matte")
+    episodes = load_episodes(args.dataset)
+    env = YamStationEnv(EnvConfig(cameras=(CAMERA,)))
+    renderer = env.renderer(CAMERA)
+    renderer.sheen = None  # measure against the plain table
     camera, model, data = renderer.camera, env.model, env.data
-    table_geom = model.geom("wrist_table").id
-    gripper = model.body(camera.parent_body).id
-    u, v = np.meshgrid(np.arange(camera.width, dtype=np.float64), np.arange(camera.height, dtype=np.float64))
-    normalised = cv2.undistortPoints(
-        np.stack([u, v], axis=-1).reshape(-1, 1, 2), camera.K, camera.dist_coeffs
-    ).reshape(-1, 2)
-    rays_cv = np.hstack([normalised, np.ones((len(normalised), 1))])
-    rays_cv /= np.linalg.norm(rays_cv, axis=1, keepdims=True)
+    table, cam_id = model.geom("table").id, model.camera(CAMERA).id
+    carrier = model.body(camera.parent_body).id
+    # The box by itself, not ``room.OUTLET_VOLUME``'s room for a plug standing in it: from the wrist
+    # that would hide most of the table most of the time, and the plug is found by its colour.
+    (x0, x1), (y0, y1), (z0, _) = room.OUTLET_VOLUME
+    outlet = ((x0, x1), (y0, y1), (z0, z0 + room.OUTLET_BOX_HEIGHT))
+    columns, rows = TableSheen.GRID
+    rays_cv = camera_rays(camera, columns, rows)
 
-    sums = np.zeros((MAP_SIZE * MAP_SIZE, 3))
-    counts = np.zeros(MAP_SIZE * MAP_SIZE)
-    for name, episode in episodes.items():
-        for frame in range(0, len(episode), args.every):
-            pose_scene(env, episode, setups[name], frame, lag=renderer.image_model.latency)
-            sim = renderer.render(data, effects=False).astype(np.float32)
-            shows_table = renderer.render_segmentation(data) == table_geom
-            real = cv2.cvtColor(episode.image("right_wrist", frame), cv2.COLOR_BGR2RGB).astype(np.float32)
-            masks = real_masks(cv2.cvtColor(real.astype(np.uint8), cv2.COLOR_RGB2BGR))
-            other = masks["ball"] | masks["cup_orange"] | masks["cup_blue"] | masks["tips"] | masks["cardboard"]
-            keep = (
-                shows_table & ~cv2.dilate(other.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
-            ).reshape(-1)
+    def small(image: np.ndarray) -> np.ndarray:
+        return cv2.resize(image.astype(np.float32), (columns, rows), interpolation=cv2.INTER_AREA)
+
+    origins, rays, residuals, held_out = [], [], [], []
+    for number, episode in enumerate(episodes):
+        for frame in range(number % args.every, len(episode), args.every):
+            env.reset(episode.state_at(frame, -renderer.image_model.latency), images=False)
+            sim = renderer.render(data, effects=False)
+            recorded = episode.image(CAMERA, frame)
+            real = cv2.cvtColor(recorded, cv2.COLOR_BGR2RGB)
+            # Table in the simulation, and in the real frame too: no plug, box or tape. Nor anything
+            # else with a colour -- cardboard in the shade is too pale to count as vivid, and bright
+            # enough to pass for a highlight, which is the colour of the lamps: white. Nor the
+            # outlet's box, wherever it stands in the view. What still slips through is left to
+            # the medians; a highlight can be as bright as the sensor goes.
+            keep = small(renderer.shows(data, table)) > 0.98
+            keep &= small(not_simulated(real)) < 0.02
+            keep &= small(~neutral(recorded)) < 0.02
             keep &= (
-                np.abs(real.reshape(-1, 3) - sim.reshape(-1, 3)).max(axis=1) < 110
-            )  # not table after all (a hand, the box)
-            rotation, _ = camera.world_to_cv(data.xpos[gripper], data.xmat[gripper].reshape(3, 3))
-            rays = rays_cv[keep] @ rotation
-            coords = np.round(mirror_coordinates(rays, env.table)).astype(int)
-            index = coords[:, 1] * MAP_SIZE + coords[:, 0]
-            residual = (real.reshape(-1, 3) - sim.reshape(-1, 3))[keep]
-            for channel in range(3):
-                sums[:, channel] += np.bincount(index, weights=residual[:, channel], minlength=len(counts))
-            counts += np.bincount(index, minlength=len(counts))
-    seen = (counts > 200).reshape(MAP_SIZE, MAP_SIZE)
-    sheen = (sums / np.maximum(counts, 1)[:, None]).reshape(MAP_SIZE, MAP_SIZE, 3).astype(np.float32)
-    # Directions never observed: carry the nearest observed value outward, then smooth the whole map
-    # (the highlight is a blur of the ceiling to begin with).
-    weight = seen.astype(np.float32)
-    filled = sheen * weight[..., None]
-    for sigma in (1.5, 4.0, 10.0):
-        denominator = cv2.GaussianBlur(weight, (0, 0), sigma)
-        estimate = cv2.GaussianBlur(sheen * seen[..., None], (0, 0), sigma) / np.maximum(denominator, 1e-6)[..., None]
-        take = (weight == 0) & (denominator > 0.02)
-        filled[take] = estimate[take]
-        weight = np.where(take, 1.0, weight)
-    sheen = cv2.GaussianBlur(filled, (0, 0), 1.0)
-    np.save(args.out, sheen)
-    grey = sheen.mean(axis=2)
-    print(
-        f"mirror directions observed: {seen.mean() * 100:.0f}% of the map; sheen ranges from {grey[seen].min():+.0f} to {grey[seen].max():+.0f} grey levels around the average"
-    )
-    print(f"saved {args.out}")
+                small(box_hull(camera, outlet, data.xpos[carrier], data.xmat[carrier].reshape(3, 3), grow=12)) < 0.02
+            )
+            difference = small(real) - small(sim)
+            keep = keep.reshape(-1)
+            if not keep.any():
+                continue
+            origins.append(np.repeat(data.cam_xpos[cam_id][None], keep.sum(), axis=0).astype(np.float32))
+            rays.append((rays_cv[keep] @ camera_to_world(data, cam_id).T).astype(np.float32))
+            residuals.append(difference.reshape(-1, 3)[keep])
+            held_out.append(np.full(keep.sum(), number % 2 == 1))
     env.close()
+    origin, ray, residual = np.concatenate(origins), np.concatenate(rays), np.concatenate(residuals)
+    test = np.concatenate(held_out)
+    plain = float(np.abs(residual[test] - np.median(residual[~test], axis=0)).mean())
+    print(f"{len(residual)} table pixels; held-out episodes, plain table: {plain:.2f} grey levels off", flush=True)
+
+    def coordinates(inverse_height: float, chosen: np.ndarray) -> np.ndarray:
+        return ceiling_coordinates(origin[chosen], ray[chosen], inverse_height, MAP_SIZE)
+
+    scores = {}
+    for inverse_height in INVERSE_HEIGHTS:
+        sheen, _ = build_map(coordinates(inverse_height, ~test), residual[~test])
+        scores[inverse_height] = float(
+            np.abs(residual[test] - look_up(sheen, coordinates(inverse_height, test))).mean()
+        )
+        height = "far away" if inverse_height == 0 else f"{1 / inverse_height:.1f} m up"
+        print(f"  mirrored surroundings {height}: {scores[inverse_height]:.2f} grey levels off", flush=True)
+    best = min(scores, key=scores.get)
+    everything = np.ones(len(residual), bool)
+    sheen, seen = build_map(coordinates(best, everything), residual)
+    grey = sheen.mean(axis=2)
+    np.savez(scene.ASSETS / f"{CAMERA}_table_sheen.npz", sheen=sheen, inverse_height=np.float32(best))
+    print(
+        f"kept {'far surroundings' if best == 0 else f'surroundings {1 / best:.1f} m above the table'}: "
+        f"{scores[best]:.2f} grey levels off on held-out episodes (plain table {plain:.2f}); "
+        f"{seen.mean():.0%} of the map observed, sheen from {grey[seen].min():+.0f} to {grey[seen].max():+.0f} grey levels"
+    )
+    print(f"saved {scene.ASSETS / f'{CAMERA}_table_sheen.npz'}")
 
 
 if __name__ == "__main__":

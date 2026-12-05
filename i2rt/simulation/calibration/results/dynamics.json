@@ -17,35 +17,35 @@
   ],
   "gravity_comp_factor": [
     1.0,
-    1.002457807969328,
-    0.9304470279079631,
-    1.0786818753657887,
+    1.0038945817558786,
+    0.8984092170181124,
+    1.0669808212835112,
     1.0,
     1.0
   ],
   "armature": [
-    0.15769641124411907,
-    0.11689521625087457,
-    0.28325472192240914,
-    0.010898263332871787,
-    0.03350766215966398,
-    0.015519927277266608
+    0.178788773223347,
+    0.15717272099505586,
+    0.17920592693782478,
+    0.011291880656244426,
+    0.019539140936786055,
+    0.04881988682034185
   ],
   "damping": [
-    0.12732091366300555,
-    0.00017640067082398447,
-    0.00358909973282116,
-    0.07597498869816884,
-    0.07211330559621931,
-    0.14122412424566083
+    6.227207897851385e-05,
+    3.0494005451489452e-05,
+    9.289885095547627e-05,
+    2.5823761639117064e-05,
+    0.06770948592266035,
+    8.738252030268834e-05
   ],
   "frictionloss": [
-    0.6900148923835306,
-    1.4107102378830338,
-    1.9051288027888054,
-    0.1909002215463282,
-    0.13752495012067645,
-    0.1352032584184396
+    0.7285962334741857,
+    1.4033385438964792,
+    1.4963422527511019,
+    0.23385720494240275,
+    0.15298736757089448,
+    0.1930720838021511
   ],
   "torque_limit": [
     28.0,
@@ -55,12 +55,75 @@
     10.0,
     10.0
   ],
-  "finger_kp": 4000.0,
-  "finger_kv": 60.0,
-  "finger_force": 25.0,
-  "finger_armature": 0.02,
-  "finger_damping": 8.0,
-  "finger_contact_timeconst": 0.03,
-  "command_delay_s": 0.0,
-  "notes": "arm joint parameters fitted by calibration/dynamics.py; kp/kd are the real motor gains"
+  "gripper_inertia": 0.0018,
+  "gripper_friction": 0.22805953333264373,
+  "gripper_load_friction": 0.4941527853126835,
+  "gripper_damping": 0.0,
+  "gripper_stiffness": 19.7449303402052,
+  "gripper_give_damping": 300.0,
+  "pad_lining": 0.0013119029968181525,
+  "pad_stiffness": 35179.17880870958,
+  "pad_friction": 0.4,
+  "notes": {
+    "method": "per-joint Nelder-Mead on command-replay tracking error; kp/kd are the real motor gains",
+    "episodes_fitted": 33,
+    "tracking_rms_rad_before": [
+      0.00308,
+      0.00848,
+      0.00602,
+      0.01233,
+      0.009,
+      0.0087
+    ],
+    "tracking_rms_rad_fitted": [
+      0.00306,
+      0.00844,
+      0.00518,
+      0.01153,
+      0.00887,
+      0.00664
+    ],
+    "tracking_rms_rad_held_out": [
+      0.0031,
+      0.0092,
+      0.00567,
+      0.01152,
+      0.00843,
+      0.00628
+    ],
+    "gripper": {
+      "method": "Nelder-Mead on the reading of a bench gripper closing on a loose block, driven by recorded commands",
+      "grasps_fitted": 48,
+      "object_width_m": 0.03135,
+      "pads_touch_by_reading": 0.3599,
+      "before": {
+        "reading_rms_closing": 0.00465,
+        "reading_rms_holding": 0.0029,
+        "reading_rms_opening": 0.00369,
+        "hold_reading_median_difference": 2e-05,
+        "hold_reading_median_abs_difference": 0.00196,
+        "lowest_reading_median_difference": 0.00639,
+        "lowest_reading_median_abs_difference": 0.0069
+      },
+      "fitted": {
+        "reading_rms_closing": 0.00483,
+        "reading_rms_holding": 0.0032,
+        "reading_rms_opening": 0.00379,
+        "hold_reading_median_difference": 0.00051,
+        "hold_reading_median_abs_difference": 0.00207,
+        "lowest_reading_median_difference": 0.00722,
+        "lowest_reading_median_abs_difference": 0.00722
+      },
+      "held_out": {
+        "reading_rms_closing": 0.006,
+        "reading_rms_holding": 0.0034,
+        "reading_rms_opening": 0.00478,
+        "hold_reading_median_difference": 0.00092,
+        "hold_reading_median_abs_difference": 0.00207,
+        "lowest_reading_median_difference": 0.00987,
+        "lowest_reading_median_abs_difference": 0.01061
+      }
+    },
+    "pad_friction": "not fitted: the real plug, taken askew, is square to the jaws within about 0.3 s (the tilt of its USB ports in the wrist view), which flat pads only allow below 0.51; 0.4 and 0.45 keep the plug in 16 of 16 test grasps, 0.5 and 0.7 lose one"
+  }
 }

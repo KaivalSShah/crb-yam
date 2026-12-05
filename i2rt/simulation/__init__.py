@@ -1,4 +1,4 @@
-"""MuJoCo replica of the real YAM teleop/recording setup (table, objects, cameras, robot)."""
+"""MuJoCo replica of the real YAM station the plug-outlet demonstrations were recorded on (arm, room, both cameras)."""
 
 import warnings
 

@@ -1,3 +1,5 @@
 .cache/
 __pycache__/
 outputs/
+# The repository ignores *.npz; the measured maps in assets/ are part of the simulation.
+!assets/*.npz
